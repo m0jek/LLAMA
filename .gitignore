@@ -1,0 +1,12 @@
+# Secrets: the real API key. .env.example is kept.
+.env
+.env.*
+!.env.example
+
+# Downloaded models (tens of GB)
+models/
+*.gguf
+
+# Backups made by sed -i.bak
+*.bak
+*.bak2
