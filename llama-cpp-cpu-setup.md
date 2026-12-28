@@ -11,6 +11,7 @@ Date: 2026-12-28
 - Recommended settings: 16 threads for writing, 20 for reading. The server is now running with them and wrote its next
   reply at 13.1 tokens/s.
 - Turning the model's thinking off cut a simple reply from about 57 s to about 0.4 s.
+- A long prompt (7,658 tokens) was read at 138 tokens/s, which took 55.5 s. Writing after it ran at 10.7 tokens/s.
 - Writing speed looks limited by memory bandwidth. Two of the six memory channels are empty.
 
 ## The server
@@ -158,6 +159,29 @@ short one (16 tokens).
 
 The model does not run faster with thinking off. It writes far fewer tokens.
 
+### Long prompt
+
+This asks for a summary of the GPL-3 licence text that comes with Debian and Ubuntu, with thinking and prompt caching off.
+Nothing is printed until the whole answer is ready.
+
+```bash
+cd ~/llama && . ./.env && python3 -c 'import json; print(json.dumps({"messages":[{"role":"user","content":open("/usr/share/common-licenses/GPL-3").read()+"\n\nSummarise this licence in five bullet points."}],"cache_prompt":False,"chat_template_kwargs":{"enable_thinking":False}}))' | curl -s http://127.0.0.1:51497/v1/chat/completions -H "Authorization: Bearer $LLAMA_API_KEY" -H "Content-Type: application/json" -d @- | python3 -c 'import json,sys; r=json.load(sys.stdin); t=r["timings"]; print(r["choices"][0]["message"]["content"]); print("\nReading: %d tokens in %.1f s = %.1f tokens/s\nWriting: %d tokens in %.1f s = %.1f tokens/s" % (t["prompt_n"],t["prompt_ms"]/1000,t["prompt_per_second"],t["predicted_n"],t["predicted_ms"]/1000,t["predicted_per_second"]))'
+```
+
+Result with `--threads 16 --threads-batch 20`, one run:
+
+| | Tokens | Time | Speed |
+| --- | ---: | ---: | ---: |
+| Reading | 7,658 | 55.5 s | 138.0 tokens/s |
+| Writing | 286 | 26.6 s | 10.7 tokens/s |
+
+- The whole request took about 82 s, and two thirds of that was reading.
+- Reading was about 10% below the benchmark's 154 tokens/s.
+- Writing was about 18% slower than after a short prompt (13.1 tokens/s). The longer conversation is the likely cause, but
+  this is one run.
+- At this speed, a prompt that fills the 64k context would take about 8 minutes to read, or longer if reading slows down
+  as the prompt grows. This is an estimate.
+
 ### Benchmark by thread count
 
 Stop the server first so the two do not compete:
@@ -208,5 +232,4 @@ What this shows:
 
 ## Still to do
 
-- Test reading speed with a long prompt.
 - Test `Q8_0`, if better quality is worth slower replies.
