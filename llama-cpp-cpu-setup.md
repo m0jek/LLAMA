@@ -5,14 +5,18 @@ Date: 2026-12-28
 ## Summary
 
 - Strata has Docker images, but they need a supported GPU. The server has none, so we used llama.cpp on the CPU.
-- Qwen3.6-35B-A3B (4-bit) runs on the server and answers through an OpenAI-compatible API.
-- The first real reply was written at 11.7 tokens/s with 20 threads. In the benchmark, 16 threads was fastest at
+- Qwen3.6-35B-A3B runs on the server and answers through an OpenAI-compatible API. We started with the 4-bit
+  `UD-Q4_K_XL` version and now use the 8-bit `Q8_0` version.
+- With `UD-Q4_K_XL`, the first real reply was written at 11.7 tokens/s with 20 threads. In the benchmark, 16 threads was fastest at
   16.4 tokens/s.
 - Recommended settings: 16 threads for writing, 20 for reading. The server is now running with them and wrote its next
   reply at 13.1 tokens/s.
 - Turning the model's thinking off cut a simple reply from about 57 s to about 0.4 s.
 - A long prompt (7,658 tokens) was read at 138 tokens/s, which took 55.5 s. Writing after it ran at 10.7 tokens/s.
-- Writing speed looks limited by memory bandwidth. Two of the six memory channels are empty.
+- `Q8_0`, the higher-precision version of the model, was only about 12% slower at writing (9.4 tokens/s) and 7% slower at
+  reading (128 tokens/s) on the same prompt.
+- Two of the six memory channels are empty, but the `Q8_0` result suggests that filling them would help less than we first
+  thought.
 
 ## The server
 
@@ -35,8 +39,8 @@ With a supported GPU in the server, Strata becomes an option. See [Strata's Dock
 
 ## Setup
 
-Nothing is compiled: this uses llama.cpp's published image. You need Docker with Compose, about 25 GB of free disk for
-the model plus room for the image, and at least 32 GB of RAM.
+Nothing is compiled: this uses llama.cpp's published image. You need Docker with Compose, about 40 GB of free disk for
+the model plus room for the image, and at least 48 GB of RAM. With less, use `UD-Q4_K_XL` (22.4 GB download, 32 GB of RAM).
 
 ### 1. Create the folder and an API key
 
@@ -62,7 +66,7 @@ services:
     volumes:
       - ./models:/models
     command: >
-      -hf unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_XL
+      -hf unsloth/Qwen3.6-35B-A3B-GGUF:Q8_0
       --no-mmproj
       --host 0.0.0.0 --port 8080
       --ctx-size 65536
@@ -78,7 +82,7 @@ cd ~/llama && sed -i.bak2 's/--threads 20/--threads 16 --threads-batch 20/' comp
 
 ### 3. Start it
 
-The first start downloads the model (22.4 GB) into `~/llama/models`. Later starts reuse it.
+The first start downloads the model (36.9 GB) into `~/llama/models`. Later starts reuse it.
 
 ```bash
 cd ~/llama && docker compose up -d && docker compose logs -f
@@ -118,6 +122,8 @@ Without it, Linux may drop parts of the model from memory when other jobs need t
 idle period can be slower.
 
 ## Testing
+
+Unless a section says otherwise, the results are for `UD-Q4_K_XL`, the model we started with.
 
 ### Check that it answers
 
@@ -182,6 +188,31 @@ Result with `--threads 16 --threads-batch 20`, one run:
 - At this speed, a prompt that fills the 64k context would take about 8 minutes to read, or longer if reading slows down
   as the prompt grows. This is an estimate.
 
+### Q8_0 against UD-Q4_K_XL
+
+The same long prompt and settings, one run each. The `Q8_0` run was the first request after the model loaded.
+
+| | UD-Q4_K_XL | Q8_0 | Change |
+| --- | ---: | ---: | ---: |
+| Model file | 22.4 GB | 36.9 GB | +65% |
+| Reading (7,658 tokens) | 138.0 tokens/s | 128.1 tokens/s | -7% |
+| Writing | 10.7 tokens/s (286 tokens) | 9.4 tokens/s (256 tokens) | -12% |
+| Total time | 82 s | 87 s | |
+
+Answer quality was not compared.
+
+`Q8_0` is now the model in `compose.yaml`. To switch an older `compose.yaml` to it:
+
+```bash
+cd ~/llama && sed -i.bak3 's/GGUF:UD-Q4_K_XL/GGUF:Q8_0/' compose.yaml && docker compose up -d
+```
+
+To go back to `UD-Q4_K_XL`:
+
+```bash
+cd ~/llama && sed -i 's/GGUF:Q8_0/GGUF:UD-Q4_K_XL/' compose.yaml && docker compose up -d
+```
+
 ### Benchmark by thread count
 
 Stop the server first so the two do not compete:
@@ -210,7 +241,9 @@ Results (llama.cpp build `96585a55b`, 3 runs per setting, tokens/s):
 
 What this shows:
 
-- **Writing is probably limited by memory.** Doubling from 8 to 16 threads adds only 8%.
+- **More threads barely help writing.** Doubling from 8 to 16 adds only 8%. We first read this as a memory bandwidth limit.
+  The `Q8_0` test weakens that: its file is 65% larger, but writing was only 12% slower. Bandwidth is probably only part of
+  the limit.
 - **Reading is mostly limited by the CPU.** It improves up to 16 to 20 threads.
 - **Hyper-threads hurt.** 40 threads is slower for both.
 - **The server is slower than the benchmark:** 11.7 against 15.8 tokens/s at 20 threads, and 13.1 against 16.4 at 16.
@@ -222,14 +255,14 @@ What this shows:
 2. **Turn thinking off for simple questions,** such as rewriting, summaries and pulling facts out of text. It saves more
    time than any other change here. Do it per request as shown above, or add `--reasoning-budget 0` to `command` to turn
    it off for everything (not tested here). Leave it on for maths, debugging and planning.
-3. **Stay on `UD-Q4_K_XL` for now.** `Q8_0` (36.9 GB) fits and should give better answers, but we estimate only about
-   10 tokens/s.
-4. **Test extra memory before buying it.** Matching 64 GB modules in `CPU1_DIMM_C1` and `CPU1_DIMM_F1` raise theoretical
-   bandwidth from about 94 to 141 GB/s. Writing could reach 24 tokens/s at the very most, and probably less. Reading would
-   barely change.
+3. **Keep `Q8_0`.** It is closer to the original model and costs little speed, and RAM is not a problem here. If you see no
+   difference on real questions, `UD-Q4_K_XL` is slightly faster and uses less memory.
+4. **Do not buy more memory for speed without testing it.** Matching 64 GB modules in `CPU1_DIMM_C1` and `CPU1_DIMM_F1`
+   raise theoretical bandwidth from about 94 to 141 GB/s, but the `Q8_0` result suggests the gain in writing speed would be
+   far below that 50%. Reading would barely change.
 5. **For coding agents, long documents or several users, buy a supported GPU instead.** An NVIDIA RTX card is the simplest
    route, and it would also allow Strata. Check the slot, power, cooling and space in the server first.
 
 ## Still to do
 
-- Test `Q8_0`, if better quality is worth slower replies.
+- Compare answer quality between `Q8_0` and `UD-Q4_K_XL` on real questions, to confirm the choice.
